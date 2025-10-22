@@ -1,0 +1,857 @@
+<!doctype html>
+<html lang="es">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>MimiPet </title>
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <style>
+        /* CRÍTICO: Contenedor con position: relative para anclar los efectos */
+        #petContainer {
+            position: relative;
+            display: inline-block; 
+            line-height: 1; /* Evita el espacio vertical excesivo del emoji 9xl */
+        }
+        
+        /* Efectos: son ABSOLUTOS al #petContainer */
+        .pet-effect {
+            position: absolute;
+            pointer-events: none; /* Permite hacer clic en el emoji debajo */
+        }
+
+        /* === ANIMACIÓN 1: ACARICIAR (CORAZONES) === */
+        .heart-pet {
+            animation: flyup 1.5s ease-out forwards;
+            left: 50%;
+            transform: translateX(-50%);
+        }
+        @keyframes flyup {
+            0% { opacity: 1; transform: translate(-50%, 0) scale(1); }
+            100% { opacity: 0; transform: translate(-50%, -70px) scale(1.5); } /* Vuela y se desvanece */
+        }
+
+        /* === ANIMACIÓN 2: BAÑAR (DUCHA Y GOTAS) === */
+        .shower-emoji {
+            position: absolute;
+            top: -45px; /* Arriba de la cabeza */
+            left: 50%;
+            transform: translateX(-50%);
+            animation: shake 0.5s infinite alternate; 
+        }
+        .water-drop {
+            position: absolute;
+            animation: splash 0.8s infinite alternate;
+        }
+        @keyframes splash {
+            from { opacity: 0.5; transform: translateY(-5px); }
+            to { opacity: 1; transform: translateY(5px); }
+        }
+        @keyframes shake {
+            0% { transform: translate(-50%, 0); }
+            100% { transform: translate(-50%, 2px); }
+        }
+
+        /* === ANIMACIÓN 3: COMER (COMIDA EN LA BOCA) === */
+        .food-emoji {
+            position: absolute;
+            bottom: -5px; /* AJUSTE CLAVE: Cerca de la base del emoji (boca) */
+            left: 50%;
+            transform: translateX(-50%);
+            animation: chomp 0.2s infinite alternate; /* Rápido parpadeo/ingesta */
+        }
+        @keyframes chomp {
+            from { opacity: 1; transform: translate(-50%, 0) scale(1); }
+            to { opacity: 0.2; transform: translate(-50%, 0) scale(0.9); }
+        }
+
+        /* Estilo para el juego de colores: resplandor para mostrar secuencia */
+        .color-flash { 
+            box-shadow: 0 0 0 10px rgba(255, 255, 255, 0.7), 0 0 20px rgba(255, 255, 255, 0.9);
+            transform: scale(1.05); /* Ligeramente más grande */
+            transition: all 0.1s ease-out; /* Transición para que se vea el efecto */
+        }
+
+        /* Estilo para el juego de saltar: animación del obstáculo */
+        #obstacle {
+            transition: left linear; /* Solo transicionar horizontalmente */
+            will-change: left; /* Optimización de rendimiento */
+        }
+    </style>
+</head>
+<body class="antialiased bg-gradient-to-br from-purple-400 via-pink-300 to-blue-300 min-h-screen">
+    <div id="app" class="p-6 min-h-screen flex items-center justify-center"></div>
+
+<script>
+/* ---------------------------
+  CONFIGURACIÓN Y LÓGICA JAVASCRIPT
+--------------------------- 
+*/
+
+(() => {
+    // 1. ESTADO GLOBAL
+    let screen = 'intro';
+    let selectedPet = null;
+    let currentGame = null;
+    // Aseguramos que los valores son números al inicio
+    let petStats = { happiness: 80, sadness: 20, hunger: 30, cleanliness: 70 };
+    let petAnimation = null; // null | pet | bathe | feed
+    // El mensaje puede ser temporal (displayMessage) o persistente (decay loop)
+    let message = { text: '', type: 'info' }; 
+
+    // Datos de mascotas y comida
+    const pets = [
+        { id: 'dog', name: 'Enano', emoji: '🐶', color: 'bg-amber-100' },
+        { id: 'cat', name: 'Calebcito', emoji: '🐱', color: 'bg-orange-100' },
+        { id: 'rabbit', name: 'Peluche', emoji: '🐰', color: 'bg-pink-100' }
+    ];
+    const foodOptions = {
+        dog: [{ name: 'Croquetas', emoji: '🦴' }, { name: 'Carne', emoji: '🥩' }, { name: 'Hueso', emoji: '🍖' }],
+        cat: [{ name: 'Pescado', emoji: '🐟' }, { name: 'Atún', emoji: '🥫' }, { name: 'Leche', emoji: '🥛' }],
+        rabbit: [{ name: 'Zanahoria', emoji: '🥕' }, { name: 'Lechuga', emoji: '🥬' }, { name: 'Pasto', emoji: '🌿' }]
+    };
+    
+    // Obstáculos para el juego de saltar (Jump Game)
+    const jumpObstacles = ['⛰️', '🌵', '🐦', '🦋', '🕷️', '🐌', '🍄']; 
+
+    // Variables de juego (inicialización)
+    let memoryCards = [], flippedCards = [], matchedCards = [];
+    let jumpInterval = null; 
+    let obstaclePos = 100; 
+    let playerPos = 0; 
+    let isJumping = false; 
+    let jumpScore = 0; 
+    let jumpLevel = 1; 
+    let isJumpGameOver = false; 
+    let currentObstacle = jumpObstacles[0]; 
+
+    let mathQuestion = null; let mathScore = 0;
+    let colorSequence = [], playerSequence = [], showSequence = false, sequenceLevel = 1;
+    let isColorGameOver = false;
+
+    // Decaimiento stats con intervalo
+    setInterval(() => {
+        const CLEANLINESS_WARNING = '¡Alerta! Tu mascota necesita limpieza 🧼';
+        
+        // Solo decae si estamos en la pantalla de la mascota y tenemos una mascota seleccionada
+        if (!selectedPet || screen !== 'game' || currentGame !== null) return; 
+        
+        // Decaimiento
+        petStats.happiness = Math.max(0, petStats.happiness - 0.5);
+        // Cleanliness (Limpieza) disminuye 0.3 cada 5s
+        petStats.cleanliness = Math.max(0, petStats.cleanliness - 0.3); 
+        petStats.sadness = Math.min(100, petStats.sadness + 0.3);
+        petStats.hunger = Math.min(100, petStats.hunger + 0.4);
+        
+        // *** NUEVA LÓGICA: Alerta de Limpieza ***
+        if (petStats.cleanliness < 30) {
+            // Muestra la alerta, a menos que ya se esté mostrando (para evitar re-renderizado constante)
+            if (message.text !== CLEANLINESS_WARNING) {
+                message = { text: CLEANLINESS_WARNING, type: 'error' };
+                render(); 
+            }
+        } else if (message.text === CLEANLINESS_WARNING) {
+             // Si el nivel de limpieza subió, borra la alerta persistente
+             message = { text: '', type: 'info' };
+             render();
+        }
+        
+        // Llamar a updateStatBars para reflejar el decaimiento inmediatamente.
+        updateStatBars(); 
+    }, 5000); 
+
+    // RENDER PRINCIPAL
+    const app = document.getElementById('app');
+    function render() {
+        app.innerHTML = ''; 
+        if (screen === 'intro') return renderIntro();
+        if (screen === 'selection') return renderSelection();
+        if (selectedPet && currentGame) return renderCurrentGame();
+        if (selectedPet) return renderPetScreen();
+    }
+
+    /* ----------------------------------
+        SECCIÓN DE RENDERIZADO DE PANTALLAS
+      ---------------------------------- */
+
+    function renderIntro() {
+        const wrap = document.createElement('div');
+        wrap.className = 'bg-white rounded-3xl shadow-2xl p-8 max-w-3xl text-center';
+        wrap.innerHTML = `
+            <h1 class="text-6xl font-extrabold text-purple-600 mb-2">MimiPet 🐾</h1>
+            <p class="text-xl text-gray-700 mb-6">Tu aventura de cuidado y aprendizaje virtual.</p>
+
+            <div class="text-7xl mb-6 flex justify-center gap-6">
+                <span>🐶</span>
+                <span>🐱</span> 
+                <span>🐰</span>
+            </div>
+
+            <div class="grid md:grid-cols-3 gap-6 mb-8 border-t border-b py-6 border-gray-200">
+                <div class="p-3 bg-blue-50 rounded-xl">
+                    <div class="text-4xl mb-2">🧠</div>
+                    <h3 class="text-xl font-bold text-blue-700">Aprende Jugando</h3>
+                    <p class="text-sm text-gray-600">Mini-juegos educativos para desarrollar memoria, matemáticas y agilidad mental.</p>
+                </div>
+                <div class="p-3 bg-pink-50 rounded-xl">
+                    <div class="text-4xl mb-2">💖</div>
+                    <h3 class="text-xl font-bold text-pink-700">Valores y Cuidado</h3>
+                    <p class="text-sm text-gray-600">Fomenta la responsabilidad, empatía y el amor por los animales al mantener feliz a tu mascota.</p>
+                </div>
+                <div class="p-3 bg-green-50 rounded-xl">
+                    <div class="text-4xl mb-2">👶</div>
+                    <h3 class="text-xl font-bold text-green-700">Para Pequeños</h3>
+                    <p class="text-sm text-gray-600">Ideal para niños de 6 a 10 años que buscan diversión interactiva y segura.</p>
+                </div>
+            </div>
+
+            <p class="text-lg text-gray-700 mb-8">Elige tu compañero y prepárate para alimentar, bañar y jugar con tu nuevo amigo. ¡Ellos te necesitan!</p>
+
+            <button id="startBtn" class="bg-gradient-to-r from-purple-500 to-pink-500 text-white px-12 py-4 rounded-full text-2xl font-bold hover:scale-105 transform transition shadow-lg">¡Comenzar Adopción! 🎉</button>
+        `;
+        app.appendChild(wrap);
+        document.getElementById('startBtn').onclick = () => { screen = 'selection'; render(); };
+    }
+
+    function renderSelection() {
+        const wrap = document.createElement('div');
+        wrap.className = 'max-w-6xl mx-auto w-full';
+        wrap.innerHTML = `
+            <h1 class="text-5xl font-bold text-center text-white mb-4">Elige tu Mascota</h1>
+            <p class="text-center text-white text-xl mb-12">¿Quién será tu nuevo amigo?</p>
+            <div class="grid md:grid-cols-3 gap-8" id="petsGrid"></div>
+        `;
+        app.appendChild(wrap);
+        const grid = document.getElementById('petsGrid');
+        pets.forEach(p => {
+            const card = document.createElement('div');
+            card.className = `${p.color} rounded-3xl p-8 cursor-pointer hover:scale-105 transform transition shadow-2xl text-center`;
+            card.innerHTML = `
+                <div class="text-8xl mb-4">${p.emoji}</div>
+                <h2 class="text-3xl font-bold text-gray-800 mb-2">${p.name}</h2>
+                <button class="bg-white text-gray-800 px-6 py-3 rounded-full font-bold mt-4 hover:bg-gray-100">¡Adoptar!</button>
+            `;
+            card.onclick = () => {
+                selectedPet = p;
+                screen = 'game';
+                currentGame = null;
+                // Reinicializa estadísticas para asegurar que son numéricas
+                petStats = { happiness: 80, sadness: 20, hunger: 30, cleanliness: 70 }; 
+                // Borra cualquier mensaje previo (incluyendo el de alerta persistente)
+                message = { text: '', type: 'info' }; 
+                render();
+            };
+            grid.appendChild(card);
+        });
+    }
+
+    // PANTALLA MASCOTA
+    function renderPetScreen() {
+        const wrap = document.createElement('div');
+        wrap.className = `max-w-6xl mx-auto w-full`;
+        
+        let petEffect = '';
+        if (petAnimation === 'pet') {
+            petEffect = `
+                <div class="pet-effect top-1/2 text-4xl heart-pet">❤️</div>
+                <div class="pet-effect top-1/4 text-2xl heart-pet" style="animation-delay: 0.2s; left: 20%;">💖</div>
+                <div class="pet-effect bottom-1/4 text-3xl heart-pet" style="animation-delay: 0.4s; left: 80%;">✨</div>
+            `;
+        } else if (petAnimation === 'bathe') {
+            petEffect = `
+                <div class="shower-emoji text-6xl">🚿</div>
+                <div class="water-drop text-4xl top-1/3 left-1/3">💧</div>
+                <div class="water-drop text-3xl top-1/2 right-1/4 delay-200">💦</div>
+                <div class="water-drop text-5xl top-2/3 left-1/2 delay-100">💧</div>
+            `;
+        } else if (petAnimation === 'feed') {
+            const randomFood = foodOptions[selectedPet.id][Math.floor(Math.random()*foodOptions[selectedPet.id].length)];
+            petEffect = `
+                <div class="food-emoji text-5xl">${randomFood.emoji}</div>
+            `;
+        }
+        
+        // Determinar el estilo del mensaje
+        let messageClass = '';
+        if (message.text) {
+            if (message.type === 'error') {
+                messageClass = 'bg-red-500 text-white';
+            } else if (message.type === 'success') {
+                messageClass = 'bg-green-500 text-white';
+            } else {
+                messageClass = 'bg-yellow-400 text-gray-800';
+            }
+        }
+
+        wrap.innerHTML = `
+            <div class="bg-white rounded-3xl shadow-2xl p-8">
+                
+                ${message.text ? `<div id="userMessage" class="p-3 mb-6 rounded-xl font-bold text-center text-xl ${messageClass}">${message.text}</div>` : ''}
+
+                <div class="flex justify-between items-center mb-8">
+                    <h1 class="text-4xl font-bold text-gray-800">${selectedPet.name}</h1>
+                    <div class="flex gap-2">
+                        <button id="changeBtn" class="bg-gray-200 text-gray-800 px-4 py-2 rounded-full">Cambiar Mascota</button>
+                    </div>
+                </div>
+
+                <div class="grid md:grid-cols-2 gap-8 mb-8">
+                    <div class="text-center relative">
+                        <div id="petContainer" class="text-9xl mb-6 cursor-pointer hover:scale-110 transform transition mx-auto mt-12">
+                            <span id="petEmoji">${selectedPet.emoji}</span>
+                            ${petEffect}
+                        </div>
+                        <p class="text-gray-600 text-lg">¡Haz clic en ${selectedPet.name} para acariciarlo!</p>
+                    </div>
+
+                    <div class="space-y-4">
+                        <h2 class="text-2xl font-bold text-gray-700 border-b pb-2">Objetivos de ${selectedPet.name}</h2>
+                        ${renderStatBar('Alegría', 'Happiness', petStats.happiness, '😊')}
+                        ${renderStatBar('Tristeza', 'Sadness', petStats.sadness, '😢', true)}
+                        ${renderStatBar('Hambre', 'Hunger', petStats.hunger, '🍽️', true)}
+                        ${renderStatBar('Limpieza', 'Clean', petStats.cleanliness, '🛁')}
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
+                    <button id="btnFeed" class="bg-orange-500 text-white px-6 py-4 rounded-2xl font-bold">🍖 Alimentar</button>
+                    <button id="btnBathe" class="bg-blue-500 text-white px-6 py-4 rounded-2xl font-bold">🛁 Bañar</button>
+                    <button id="btnPlay" class="bg-green-500 text-white px-6 py-4 rounded-2xl font-bold">🎾 Jugar</button>
+                    <button id="btnPet" class="bg-pink-500 text-white px-6 py-4 rounded-2xl font-bold">✨ Acariciar</button>
+                </div>
+
+                <div class="border-t-4 border-gray-200 pt-8">
+                    <h2 class="text-3xl font-bold text-gray-800 mb-6">🎮 Juegos Educativos</h2>
+                    <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
+                        ${renderGameButton('gameMemory', '🧠 Memoria', 'Memoriza parejas de emojis.', 'bg-purple-500')}
+                        ${renderGameButton('gameJump', '🦘 Saltar', 'Evita obstáculos con un solo clic.', 'bg-cyan-500')}
+                        ${renderGameButton('gameMath', '🔢 Matemáticas', 'Resuelve sumas y restas rápidas.', 'bg-red-500')}
+                        ${renderGameButton('gameColors', '🎨 Secuencias', 'Repite la secuencia de colores mostrada.', 'bg-pink-500')}
+                    </div>
+                </div>
+            </div>
+        `;
+
+        app.appendChild(wrap);
+
+        // Conectar eventos (Handlers)
+        document.getElementById('changeBtn').onclick = () => { selectedPet = null; screen = 'selection'; render(); };
+        document.getElementById('petEmoji').onclick = () => { petPet(); };
+        document.getElementById('btnFeed').onclick = () => { feedPet(); };
+        document.getElementById('btnBathe').onclick = () => { bathePet(); };
+        document.getElementById('btnPlay').onclick = () => { playWithPet(); render(); };
+        document.getElementById('btnPet').onclick = () => { petPet(); };
+
+        document.getElementById('gameMemory').onclick = () => { currentGame = 'memory'; initMemoryGame(); render(); };
+        document.getElementById('gameJump').onclick = () => { currentGame = 'jump'; isJumpGameOver = false; startJumpGame(); render(); };
+        document.getElementById('gameMath').onclick = () => { currentGame = 'math'; initMathGame(); render(); };
+        document.getElementById('gameColors').onclick = () => { currentGame = 'colors'; sequenceLevel = 1; isColorGameOver = false; initColorGame(); render(); };
+
+        updateStatBars(); // Llamar al renderizar para mostrar los valores iniciales.
+    }
+    
+    // Función auxiliar para renderizar la barra de estadísticas (Objetivos mejorados)
+    function renderStatBar(name, id, value, emoji, inverted = false) {
+        // Aseguramos que el valor es un número antes de intentar redondearlo (Fix para Nan%)
+        const displayValue = Math.round(Number(value) || 0); 
+        const barColor = getStatColor(inverted ? 100 - displayValue : displayValue);
+        
+        return `
+            <div class="p-3 border rounded-lg bg-gray-50">
+                <div class="flex items-center gap-2 mb-2">
+                    <span class="text-xl">${emoji}</span>
+                    <span class="font-bold text-lg text-gray-700">${name}: <span id="stat${id}">${displayValue}</span>%</span>
+                </div>
+                <div class="bg-gray-200 rounded-full h-4">
+                    <div id="bar${id}" class="h-4 rounded-full transition-all ${barColor}" style="width: ${value}%"></div>
+                </div>
+            </div>
+        `;
+    }
+
+    // Función auxiliar para renderizar el botón de juego con instrucciones
+    function renderGameButton(id, title, description, color) {
+        return `
+            <button id="${id}" class="${color} text-white px-4 py-6 rounded-2xl font-bold flex flex-col items-center justify-center text-center hover:scale-105 transition">
+                <span class="text-2xl mb-1">${title}</span>
+                <span class="text-xs font-normal opacity-80">${description}</span>
+            </button>
+        `;
+    }
+
+    /* ----------------------------------
+        SECCIÓN DE ACCIONES Y ANIMACIONES 
+      ---------------------------------- */
+
+    // Función para mostrar mensajes TEMPORALES
+    function displayMessage(text, type = 'info', duration = 2500) {
+        // Solo muestra el mensaje temporal si no hay una alerta persistente activa
+        if (message.type !== 'error') {
+            message = { text, type };
+            render(); 
+            setTimeout(() => { 
+                message = { text: '', type: 'info' }; 
+                render(); 
+            }, duration);
+        }
+    }
+    
+    function feedPet() {
+        if (petStats.hunger === 0) {
+            displayMessage('¡Tu mascota está completamente satisfecha! 😴 No quiere más comida.', 'error');
+            return;
+        }
+
+        const reduction = 30; // Cantidad a reducir el hambre
+        const newHunger = petStats.hunger - reduction;
+        
+        petStats.hunger = Math.max(0, newHunger);
+        petStats.happiness = Math.min(100, petStats.happiness + 10);
+        
+        if (petStats.hunger === 0) {
+            displayMessage('¡Comida terminada! Tu mascota está llena y feliz. 😊', 'success');
+        } else {
+            displayMessage('¡Mmm, qué rico! Todavía tiene un poco de apetito.', 'info');
+        }
+
+        petAnimation = 'feed';
+        render(); 
+        setTimeout(() => { petAnimation = null; render(); }, 1500); 
+    }
+
+    function bathePet() {
+        if (petStats.cleanliness === 100) {
+            displayMessage('¡Ya está completamente limpio! No necesita otro baño. ✨', 'error');
+            return;
+        }
+
+        // *** CORRECCIÓN: Asegura que la limpieza llega al 100 y borra cualquier mensaje de alerta ***
+        petStats.cleanliness = 100;
+        petStats.happiness = Math.min(100, petStats.happiness + 15);
+        petStats.sadness = Math.max(0, petStats.sadness - 10);
+        
+        // Borra cualquier mensaje persistente de limpieza
+        message = { text: '', type: 'info' };
+
+        displayMessage('¡Qué fresco! Tu mascota está brillando de limpieza. 💖', 'success');
+        
+        petAnimation = 'bathe';
+        render(); 
+        setTimeout(() => { petAnimation = null; render(); }, 2000); 
+    }
+
+    function petPet() {
+        if (petStats.happiness === 100) {
+            displayMessage('Ya tiene suficiente amor por ahora. ¡Está radiante! 😍', 'error');
+            return;
+        }
+        
+        const increase = 5;
+        petStats.happiness = Math.min(100, petStats.happiness + increase);
+        petStats.sadness = Math.max(0, petStats.sadness - 5);
+
+        if (petStats.happiness === 100) {
+             displayMessage('¡Máxima felicidad alcanzada! Eres el mejor amigo. 🥳', 'success');
+        } else {
+             displayMessage('¡Qué caricias tan agradables! ❤️', 'info');
+        }
+        
+        petAnimation = 'pet';
+        render(); 
+        setTimeout(() => { petAnimation = null; render(); }, 1500);
+    }
+
+    function playWithPet() {
+        petStats.happiness = Math.min(100, petStats.happiness + 20);
+        petStats.sadness = Math.max(0, petStats.sadness - 15);
+        displayMessage('¡Qué divertido jugar contigo! 🐾', 'info', 1500);
+        updateStatBars();
+    }
+    
+    // FUNCIÓN CLAVE PARA LA ACTUALIZACIÓN VISUAL
+    function updateStatBars() {
+        const bars = ['Happiness', 'Sadness', 'Hunger', 'Clean'];
+        bars.forEach(id => {
+            const statKey = id.toLowerCase();
+            // Asegura que el valor es un número, si no, usa 0 (Fix para NaN%)
+            const value = Number(petStats[statKey]) || 0; 
+            
+            const bar = document.getElementById(`bar${id}`);
+            const stat = document.getElementById(`stat${id}`);
+            
+            if (bar) bar.style.width = value + '%';
+            // Usa Math.round(value) para el porcentaje mostrado (Fix para NaN%)
+            if (stat) stat.textContent = Math.round(value); 
+            
+            // Invertido significa que queremos que el 0% sea lo "bueno" (Hambre, Tristeza)
+            const is_inverted = (id === 'Sadness' || id === 'Hunger');
+            
+            if (bar) bar.className = 'h-4 rounded-full transition-all ' + getStatColor(is_inverted ? 100 - value : value);
+        });
+    }
+
+    function getStatColor(val) {
+        if (val > 70) return 'bg-green-500';
+        if (val > 40) return 'bg-yellow-500';
+        return 'bg-red-500';
+    }
+    
+    /* ----------------------------------
+        SECCIÓN DE JUEGOS (La lógica de juegos se mantiene sin cambios)
+      ---------------------------------- */
+    
+    function renderCurrentGame() {
+        if (!currentGame) return renderPetScreen();
+        const wrap = document.createElement('div');
+        wrap.className = 'min-h-screen p-8 max-w-4xl mx-auto bg-gray-800 rounded-3xl shadow-2xl'; 
+        const backBtn = `<button id="backBtn" class="bg-white text-gray-800 px-6 py-3 rounded-full font-bold mb-6">⟵ Volver</button>`;
+        wrap.innerHTML = backBtn + '<div id="gameContainer"></div>';
+        app.innerHTML = '';
+        app.appendChild(wrap);
+        document.getElementById('backBtn').onclick = () => { stopJumpGame(); currentGame = null; render(); };
+        const container = document.getElementById('gameContainer');
+
+        if (currentGame === 'memory') {
+             container.innerHTML = `
+                 <h1 class="text-4xl font-bold text-white text-center mb-4">🧠 Juego de Memoria</h1>
+                 <p class="text-white text-center mb-6">Encuentra las parejas de emojis antes de que se te acabe la paciencia.</p>
+                 <div id="memoryGrid" class="grid grid-cols-4 gap-4 max-w-2xl mx-auto"></div>
+                 <div id="memoryResult" class="text-center mt-6"></div>
+             `;
+            const grid = document.getElementById('memoryGrid');
+            memoryCards.forEach(card => {
+                const tile = document.createElement('div');
+                tile.className = 'aspect-square rounded-2xl flex items-center justify-center text-5xl cursor-pointer transform transition bg-purple-600 hover:bg-purple-700 text-white';
+                if (flippedCards.includes(card.id) || matchedCards.includes(card.id)) {
+                    tile.className = 'aspect-square rounded-2xl flex items-center justify-center text-5xl cursor-pointer bg-white text-black';
+                    tile.textContent = card.emoji;
+                } else {
+                    tile.textContent = '';
+                }
+                tile.onclick = () => handleCardClick(card.id);
+                grid.appendChild(tile);
+            });
+            const result = document.getElementById('memoryResult');
+            if (matchedCards.length === memoryCards.length && memoryCards.length>0) {
+                result.innerHTML = '<h2 class="text-3xl font-bold text-white">¡Felicidades! 🎉</h2><button id="replayMem" class="bg-white text-purple-600 px-6 py-3 rounded-full mt-4">Jugar de Nuevo</button>';
+                document.getElementById('replayMem').onclick = () => { initMemoryGame(); };
+            }
+        }
+
+        if (currentGame === 'jump') {
+            if (isJumpGameOver) {
+                container.innerHTML = `
+                    <h1 class="text-4xl font-bold text-red-500 text-center mb-4">¡GAME OVER! 💥</h1>
+                    <p class="text-white text-center text-2xl mb-6">Tuviste un puntaje de **${jumpScore}** en el Nivel ${jumpLevel}.</p>
+                    <div class="text-center mt-8">
+                        <p class="text-yellow-400 font-bold text-lg mb-4">Puedes volver a jugar en cualquier momento.</p>
+                        <button id="restartJump" class="bg-red-500 text-white px-8 py-4 rounded-full text-xl font-bold hover:bg-red-600 transition">Volver a Jugar</button>
+                    </div>
+                `;
+                document.getElementById('restartJump').onclick = () => { isJumpGameOver = false; startJumpGame(); renderCurrentGame(); };
+                document.removeEventListener('keydown', handleJumpKey); 
+                stopJumpGame(); 
+
+            } else {
+                container.innerHTML = `
+                    <h1 class="text-4xl font-bold text-white text-center mb-4">🦘 Juego de Saltar</h1>
+                    <p class="text-white text-center mb-6">¡Clica en "SALTAR" o presiona la barra espaciadora para evitar el obstáculo! Nivel: ${jumpLevel}</p>
+                    <div class="text-2xl font-bold text-white text-center mb-4">Puntos: <span id="jumpPoints">${jumpScore}</span></div>
+                    <div class="relative h-64 bg-green-400 rounded-3xl overflow-hidden max-w-3xl mx-auto" id="jumpArea">
+                        <div id="player" class="absolute bottom-0 left-20 text-6xl transition-all" style="transform: translateY(${playerPos}px)">${selectedPet.emoji}</div>
+                        <div id="obstacle" class="absolute bottom-0 text-6xl" style="left:${obstaclePos}%; transform: translateY(0);">${currentObstacle}</div>
+                    </div>
+                    <div class="text-center mt-8"><button id="jumpBtn" class="bg-white text-blue-600 px-12 py-6 rounded-full text-2xl font-bold">¡SALTAR! 🦘</button></div>
+                `;
+                document.getElementById('jumpBtn').onclick = () => doJump();
+                document.addEventListener('keydown', handleJumpKey);
+                updateJumpView();
+            }
+        }
+    
+        if (currentGame === 'math') {
+            container.innerHTML = `
+                <h1 class="text-4xl font-bold text-white text-center mb-4">🔢 Matemáticas Rápidas</h1>
+                <p class="text-white text-center mb-6">Resuelve las operaciones rápidamente para subir la alegría de tu mascota.</p>
+                <div class="text-2xl font-bold text-white text-center mb-8">Correctas: <span id="mathPoints">${mathScore}</span></div>
+                <div id="mathCard" class="bg-white rounded-3xl p-8 max-w-md mx-auto text-center shadow-2xl">
+                    <div id="mathQ" class="text-6xl font-bold text-gray-800 mb-6"></div>
+                    <input id="mathInput" type="number" class="border-4 border-orange-400 rounded-2xl p-4 text-3xl text-center w-full mb-4" placeholder="?" />
+                    <button id="mathCheck" class="bg-orange-500 text-white px-12 py-4 rounded-full text-2xl font-bold w-full">Comprobar</button>
+                </div>
+            `;
+            document.getElementById('mathCheck').onclick = () => checkMathAnswer();
+            showMathQuestion();
+        }
+
+        if (currentGame === 'colors') {
+            container.innerHTML = `
+                <h1 class="text-4xl font-bold text-white text-center mb-4">🎨 Secuencia de Colores</h1>
+                <p class="text-white text-center mb-6">Memoriza el orden en que se iluminan los botones y repite la secuencia.</p>
+                <div class="text-2xl font-bold text-white text-center mb-4">Nivel: <span id="lvl">${sequenceLevel}</span></div>
+                <div id="seqMsg" class="text-center text-white mb-4"></div>
+                <div id="colorGrid" class="grid grid-cols-2 gap-6 max-w-md mx-auto mb-8"></div>
+                <div class="text-center text-white">Secuencia: <span id="seqCount">${playerSequence.length}</span> / <span id="seqTotal">${colorSequence.length}</span></div>
+                <div id="colorWarning" class="text-center mt-6"></div>
+            `;
+            
+            renderColorButtons();
+
+            if (isColorGameOver) {
+                document.getElementById('seqMsg').textContent = '¡Oh no! Inténtalo de nuevo.';
+                document.getElementById('colorWarning').innerHTML = `
+                    <p class="text-yellow-400 font-bold text-lg mb-4">Puedes volver a jugar en cualquier momento.</p>
+                    <button id="restartColor" class="bg-red-500 text-white px-8 py-3 rounded-full font-bold hover:bg-red-600 transition">Reiniciar Juego</button>
+                `;
+                document.getElementById('restartColor').onclick = () => { sequenceLevel = 1; isColorGameOver = false; initColorGame(); renderCurrentGame(); };
+            
+            } else if (showSequence) {
+                document.getElementById('seqMsg').textContent = '¡MEMORIZA! Presta mucha atención a la sombra.';
+                showSequenceVisual(); 
+            } else if (colorSequence.length > 0) {
+                document.getElementById('seqMsg').textContent = '¡TU TURNO! Repite la secuencia que viste.';
+            }
+        }
+    }
+    
+    // Función para manejar la tecla de espacio en el juego de salto
+    function handleJumpKey(e) {
+        if (currentGame === 'jump' && e.code === 'Space' && !isJumpGameOver) {
+            e.preventDefault(); 
+            doJump();
+        }
+    }
+
+    /* ----------------------------------
+        LÓGICA DEL JUEGO DE SALTO (JUMP GAME)
+      ---------------------------------- */
+
+    function startJumpGame() {
+        stopJumpGame();
+        obstaclePos = 100; playerPos = 0; isJumping = false; jumpScore = 0; jumpLevel = 1; 
+        currentObstacle = jumpObstacles[0];
+
+        jumpInterval = setInterval(() => {
+            if (isJumpGameOver) { stopJumpGame(); return; } 
+            
+            const speed = 2 + (jumpLevel * 0.2); 
+            obstaclePos -= speed;
+
+            // Detección de colisión (Obstáculo en área de 18% a 25% y mascota en el suelo)
+            if (obstaclePos < 25 && obstaclePos > 18 && !isJumping) {
+                petStats.happiness = Math.max(0, petStats.happiness - 10);
+                isJumpGameOver = true; 
+                stopJumpGame(); 
+                renderCurrentGame(); 
+                return;
+            }
+
+            // Obstáculo cruzado con éxito
+            if (obstaclePos < -10) {
+                jumpScore += 1;
+                playWithPet();
+                obstaclePos = 100;
+                
+                // Cambio de nivel cada 10 puntos
+                if (jumpScore % 10 === 0) {
+                    jumpLevel += 1;
+                    const obstacleIndex = jumpLevel % jumpObstacles.length;
+                    currentObstacle = jumpObstacles[obstacleIndex];
+                    renderCurrentGame(); 
+                }
+            }
+            updateJumpView();
+        }, 50);
+    }
+    
+    function stopJumpGame() { 
+        if (jumpInterval) { 
+            clearInterval(jumpInterval); 
+            jumpInterval = null; 
+            document.removeEventListener('keydown', handleJumpKey); 
+        } 
+    }
+    
+    function updateJumpView() {
+        const player = document.getElementById('player');
+        const obs = document.getElementById('obstacle');
+        const pts = document.getElementById('jumpPoints');
+        if (player) player.style.transform = `translateY(${playerPos}px)`;
+        if (obs) {
+            obs.style.left = obstaclePos + '%';
+            obs.textContent = currentObstacle; 
+        }
+        if (pts) pts.textContent = jumpScore;
+        updateStatBars();
+    }
+    
+    function doJump() {
+        if (isJumping || isJumpGameOver) return; 
+        isJumping = true;
+        playerPos = -80; 
+        updateJumpView();
+        setTimeout(() => {
+            playerPos = 0;
+            isJumping = false;
+            updateJumpView();
+        }, 500); 
+    }
+
+    /* ----------------------------------
+        LÓGICA DEL JUEGO DE SECUENCIAS (COLORS GAME)
+      ---------------------------------- */
+    
+    function initColorGame() {
+        generateSequence();
+    }
+
+    function generateSequence() {
+        const colors = ['red','blue','green','yellow'];
+        // Genera una secuencia más larga con el nivel
+        colorSequence = Array(sequenceLevel + 2).fill(0).map(() => colors[Math.floor(Math.random()*colors.length)]);
+        playerSequence = [];
+        showSequence = true;
+        renderCurrentGame();
+        
+        // Muestra la secuencia por la duración
+        const duration = (colorSequence.length) * 800 + 1000; 
+        setTimeout(() => { 
+            showSequence = false; 
+            renderCurrentGame(); 
+        }, duration);
+    }
+
+    function showSequenceVisual() {
+        const grid = document.getElementById('colorGrid'); 
+        if (!grid) return;
+        
+        const buttons = Array.from(grid.children);
+        buttons.forEach(b => b.classList.remove('color-flash')); 
+        
+        let i = 0;
+        const step = setInterval(() => {
+            if (i >= colorSequence.length) { 
+                clearInterval(step); 
+                return; 
+            }
+            
+            const color = colorSequence[i]; 
+            const idx = { red:0, blue:1, green:2, yellow:3 }[color];
+            const btn = buttons[idx]; 
+            
+            // Efecto de iluminación MÁS VISIBLE
+            btn.classList.add('color-flash');
+            setTimeout(()=>btn.classList.remove('color-flash'), 600); 
+            
+            i++;
+        }, 800); 
+    }
+    
+    function handleColorClick(col) {
+        if (showSequence || isColorGameOver) return; 
+        
+        // Simular el efecto visual al hacer clic (feedback inmediato)
+        const buttons = Array.from(document.getElementById('colorGrid').children);
+        const idx = { red:0, blue:1, green:2, yellow:3 }[col];
+        const btn = buttons[idx];
+        
+        if (btn) {
+            btn.classList.add('color-flash');
+            setTimeout(()=>btn.classList.remove('color-flash'), 100);
+        }
+        
+        playerSequence.push(col);
+        renderCurrentGame(); 
+
+        // Comprobar si la secuencia es incorrecta
+        for (let i=0;i<playerSequence.length;i++){
+            if (playerSequence[i] !== colorSequence[i]) { 
+                playerSequence = []; 
+                isColorGameOver = true; 
+                renderCurrentGame(); 
+                return; 
+            }
+        }
+        
+        // Comprobar si la secuencia es correcta y pasar de nivel
+        if (playerSequence.length === colorSequence.length) { 
+            sequenceLevel += 1; 
+            playWithPet(); 
+            document.getElementById('seqMsg').textContent = '¡NIVEL SUPERADO! Preparando siguiente...';
+
+            setTimeout(()=>{ 
+                generateSequence(); 
+            }, 1200);
+        }
+    }
+    
+    function renderColorButtons() {
+        const grid = document.getElementById('colorGrid'); 
+        if (!grid) return; 
+        grid.innerHTML = '';
+        
+        const colors = ['red','blue','green','yellow'];
+        colors.forEach(c => {
+            // Se usa el atributo data-color para identificar el botón en el handler
+            const btn = document.createElement('button'); 
+            btn.className = 'h-32 rounded-3xl shadow-xl transition';
+            btn.style.background = c; 
+            btn.setAttribute('data-color', c);
+            btn.onclick = () => handleColorClick(c); 
+            grid.appendChild(btn);
+        });
+        const total = document.getElementById('seqTotal'); if (total) total.textContent = colorSequence.length;
+        const count = document.getElementById('seqCount'); if (count) count.textContent = playerSequence.length;
+    }
+
+
+    /* ----------------------------------
+        LÓGICA DE OTROS JUEGOS
+      ---------------------------------- */
+
+    function initMemoryGame() {
+        const emojis = ['😀','😍','🎉','⭐','🌈','🎨'];
+        const cards = [...emojis, ...emojis].map((e,i) => ({ id: i, emoji: e })).sort(()=>Math.random()-0.5);
+        memoryCards = cards; flippedCards = []; matchedCards = []; renderCurrentGame(); 
+    }
+    function handleCardClick(cardId) {
+        if (flippedCards.length === 2) return; if (flippedCards.includes(cardId) || matchedCards.includes(cardId)) return;
+        flippedCards.push(cardId); renderCurrentGame();
+        if (flippedCards.length === 2) {
+            const c1 = memoryCards.find(c => c.id === flippedCards[0]);
+            const c2 = memoryCards.find(c => c.id === flippedCards[1]);
+            if (c1.emoji === c2.emoji) { matchedCards = matchedCards.concat(flippedCards); flippedCards = []; playWithPet(); renderCurrentGame(); } 
+            else { setTimeout(() => { flippedCards = []; renderCurrentGame(); }, 800); }
+        }
+    }
+    function initMathGame() { mathScore = 0; newMathQuestion(); }
+    function newMathQuestion() {
+        const num1 = Math.floor(Math.random()*10)+1; const num2 = Math.floor(Math.random()*10)+1;
+        const ops = ['+','-']; const op = ops[Math.floor(Math.random()*ops.length)];
+        const answer = op === '+' ? num1+num2 : num1-num2;
+        mathQuestion = { num1, num2, op, answer }; showMathQuestion();
+    }
+    function showMathQuestion() {
+        const q = document.getElementById('mathQ');
+        if (q && mathQuestion) q.textContent = `${mathQuestion.num1} ${mathQuestion.op} ${mathQuestion.num2} = ?`;
+        const inpt = document.getElementById('mathInput');
+        if (inpt) inpt.value = '';
+        const pts = document.getElementById('mathPoints');
+        if (pts) pts.textContent = mathScore;
+    }
+    function checkMathAnswer() {
+        const inpt = document.getElementById('mathInput');
+        if (!mathQuestion || !inpt) return;
+        const val = parseInt(inpt.value);
+        if (val === mathQuestion.answer) { mathScore += 1; playWithPet(); newMathQuestion(); } else { inpt.value = ''; }
+        showMathQuestion();
+    }
+
+
+    /* ---------- Inicio (mostrar intro) ---------- */
+    render();
+
+})();
+</script>
+</body>
+</html>
